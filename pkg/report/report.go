@@ -53,35 +53,42 @@ func NewReport(
 
 func (r *report) Start(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
-	for {
-		select {
-		case <-ticker.C:
-			for _, rs := range r.sources {
-				now := time.Now()
-				ctx, _ := context.WithTimeout(context.Background(), r.timeout)
+	defer ticker.Stop()
 
-				var output []byte
-				var err error
-				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", rs.Executable)
-				if len(rs.Stdin) > 0 {
-					// run the command in a pseudo-terminal environment as some tools
-					// might require terminal environment for input
-					if output, err = r.terminalRun(ctx, cmd, rs); err != nil {
-						r.logger.Error(fmt.Sprintf("failed to generate '%s' report: %s", rs.Name, err.Error()))
-						continue
-					}
-				} else {
-					if output, err = cmd.Output(); err != nil {
-						r.logger.Error(fmt.Sprintf("failed to generate '%s' report: %s", rs.Name, err.Error()))
-						continue
-					}
+	reportFunc := func() {
+		for _, rs := range r.sources {
+			now := time.Now()
+			ctx, _ := context.WithTimeout(context.Background(), r.timeout)
+
+			var output []byte
+			var err error
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", rs.Executable)
+			if len(rs.Stdin) > 0 {
+				// run the command in a pseudo-terminal environment as some tools
+				// might require terminal environment for input
+				if output, err = r.terminalRun(ctx, cmd, rs); err != nil {
+					r.logger.Error(fmt.Sprintf("failed to generate '%s' report: %s", rs.Name, err.Error()))
+					continue
 				}
-
-				if err := r.api.postReport(r.nodeName, Report{Ts: now, Type: rs.Name, Payload: output}); err != nil {
-					r.logger.Error(fmt.Sprintf("failed to post '%s' report to the server: %s", rs.Name, err.Error()))
+			} else {
+				if output, err = cmd.Output(); err != nil {
+					r.logger.Error(fmt.Sprintf("failed to generate '%s' report: %s", rs.Name, err.Error()))
 					continue
 				}
 			}
+
+			if err := r.api.postReport(r.nodeName, Report{Ts: now, Type: rs.Name, Payload: output}); err != nil {
+				r.logger.Error(fmt.Sprintf("failed to post '%s' report to the server: %s", rs.Name, err.Error()))
+				continue
+			}
+		}
+	}
+	reportFunc()
+
+	for {
+		select {
+		case <-ticker.C:
+			reportFunc()
 		case <-ctx.Done():
 			return
 		}
